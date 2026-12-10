@@ -15,6 +15,13 @@ def main(gpt_config, settings):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training device: {device}")
 
+    #Per attivare amp
+    use_amp = device.type == "cuda"
+    amp_dtype = (torch.bfloat16 if use_amp and torch.cuda.is_bf16_supported() else torch.float16 if use_amp else torch.float32)
+    scaler = torch.amp.GradScaler("cuda",enabled=(use_amp and amp_dtype == torch.float16))
+    print(f"AMP enabled: {use_amp}, "f"dtype: {amp_dtype}, "f"scaler: {scaler.is_enabled()}")
+
+
     ##############################
     # Load local training data
     ##############################
@@ -65,8 +72,15 @@ def main(gpt_config, settings):
 
     train_losses, val_losses, tokens_seen = train_model_simple(
         model, train_loader, val_loader, optimizer, device,
-        num_epochs=settings["num_epochs"], eval_freq=200, eval_iter=10,
-        start_context="A physical model", tokenizer=tokenizer
+        num_epochs=settings["num_epochs"],
+        eval_freq=200,
+        eval_iter=10,
+        start_context="A physical model",
+        tokenizer=tokenizer,
+        use_amp=use_amp,
+        amp_dtype=amp_dtype,
+        scaler=scaler,
+        clip_norm=1.0
     )
 
     return train_losses, val_losses, tokens_seen, model
@@ -89,7 +103,9 @@ if __name__ == "__main__":
         "learning_rate": 3e-4,
         "num_epochs": 15,
         "batch_size": 8,
-        "weight_decay": 0.01
+        "weight_decay": 0.01,
+        "use_amp": True,
+        "clip_norm": 1.0
     }
 
 

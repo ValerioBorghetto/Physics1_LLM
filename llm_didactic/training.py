@@ -16,49 +16,62 @@ def token_to_text(token, tokenizer):
     flat=token.squeeze(0)# remove batch dimension
     return tokenizer.decode(flat.tolist())
 
-#calcolare la loss per ogni batch
-def calc_loss_batch(input_batch, target_batch, model, device):
+#calcolare la loss per ogni batch. Aggiunta di AMP (autocast, gradScaler)
+# Forward e loss dentro autocast (si disattiva da solo se use_amp=False)
+def calc_loss_batch(input_batch, target_batch, model, device, use_amp=False, amp_dtype=torch.float32):
     input_batch, target_batch = input_batch.to(device), target_batch.to(device)
-    logits=model(input_batch)
-    loss=torch.nn.functional.cross_entropy(logits.flatten(0,1), target_batch.flatten())
+    with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+        logits = model(input_batch)
+        loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), target_batch.flatten())
     return loss
 
 #calcolare la loss totale del loader completo
-def calc_loss_loader(data_loader, model, device, num_batches=None):
-    total_loss=0
+def calc_loss_loader(data_loader, model, device, num_batches=None, use_amp=False, amp_dtype=torch.float32):
+    total_loss = 0.0
     if len(data_loader) == 0:
         return float("nan")
     elif num_batches is None:
-        num_batches=len(data_loader)
+        num_batches = len(data_loader)
     else:
-        num_batches=min(num_batches, len(data_loader))
-    for i, (input_batch, target_batch) in enumerate(data_loader): #la i è il numero di batch
-        if i< num_batches:
-            loss=calc_loss_batch(input_batch, target_batch, model, device)
+        num_batches = min(num_batches, len(data_loader))
+        
+    for i, (input_batch, target_batch) in enumerate(data_loader):
+        if i < num_batches:
+            loss = calc_loss_batch(input_batch, target_batch, model, device, use_amp, amp_dtype)
             total_loss += loss.item()
         else:
             break
-    return total_loss/num_batches
+    return total_loss / num_batches
 
 def generate_and_print_sample(model, tokenizer, device, start_context):
     model.eval()
     context_size=model.pos_emb.weight.shape[0]
     encoded=text_to_token(start_context, tokenizer).to(device)
     with torch.no_grad():
-        token_ids=generate_text_simple(model=model, idx=encoded, max_new_tokens=50, context_size=context_size)
+        token_ids=generate_text_simple(model=model, idx=encoded, max_new_tokens=200, context_size=context_size)
         decoded_text=token_to_text(token_ids, tokenizer)
         print(decoded_text.replace("\n", " "))
     model.train()
 
-def evaluate_model(model, train_loader, val_loader, device, eval_iter):
+def evaluate_model(model, train_loader, val_loader, device, eval_iter,use_amp=False, amp_dtype=torch.float32):
     model.eval()
     with torch.no_grad():
-        train_loss = calc_loss_loader(train_loader, model, device, num_batches=eval_iter)
-        val_loss=calc_loss_loader(val_loader, model, device, num_batches=eval_iter)
-        model.train()
-        return train_loss, val_loss
+        train_loss = calc_loss_loader(train_loader, model, device,num_batches=eval_iter,use_amp=use_amp,amp_dtype=amp_dtype)
+        val_loss = calc_loss_loader(val_loader, model, device,num_batches=eval_iter,use_amp=use_amp,amp_dtype=amp_dtype)
+    model.train()
+    return train_loss, val_loss
 
-def train_model_simple(model, train_loader, val_loader, optimizer, device, num_epochs, eval_iter, start_context, tokenizer, eval_freq = 1):
+# accum_steps: numero di micro-batch su cui accumulare i gradienti prima di
+# aggiornare i pesi (simula un batch_size = batch_size * accum_steps risparmiando VRAM).
+def train_model_simple(
+    model, train_loader, val_loader, optimizer, device, num_epochs,
+    eval_iter, start_context, tokenizer, eval_freq=1,
+    use_amp=False, amp_dtype=torch.float32, scaler=None,
+    clip_norm=1.0
+):
+    if scaler is None:
+        scaler = torch.amp.GradScaler("cuda", enabled=False)
+
     train_losses, val_losses, track_token_seen = [], [], []
     token_seen = 0
     global_step = -1
@@ -68,14 +81,21 @@ def train_model_simple(model, train_loader, val_loader, optimizer, device, num_e
         model.train()
         for input_batch, target_batch in train_loader:
             optimizer.zero_grad()
-            loss=calc_loss_batch(input_batch, target_batch, model, device)
-            loss.backward()
-            optimizer.step()
+            loss = calc_loss_batch(input_batch, target_batch, model, device, use_amp=use_amp, amp_dtype=amp_dtype)
+            scaler.scale(loss).backward()
+
+            # Unscale esplicito obbligatorio prima del clipping
+            if clip_norm is not None:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=clip_norm)
+
+            scaler.step(optimizer)
+            scaler.update()
             token_seen += input_batch.numel()
             global_step += 1
             #Step di valutazione (opzionale). la loss appesa solo qua
             if global_step % eval_freq == 0:
-                train_loss, val_loss = evaluate_model(model, train_loader, val_loader, device, eval_iter)
+                train_loss, val_loss = evaluate_model(model, train_loader, val_loader, device, eval_iter, use_amp=use_amp, amp_dtype=amp_dtype)
                 train_losses.append(train_loss)
                 val_losses.append(val_loss)
                 track_token_seen.append(token_seen)

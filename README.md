@@ -1,26 +1,35 @@
-# Pre-training and Finetuning from zero a Physics-based LLM
+# Physics1_LLM — Training a Physics Language Model from Scratch
 
-The goal is to pre-train and fine-tuning from zero a small LLM-based architecture, training it on physics-based data. 
-**How do sparse, structured Physics-based data differ from NLP data?**
-In the current implementation, the parameters and baseline setup are the following:
+Physics1_LLM explores how small decoder-only Transformers learn from physics text and mathematical expressions. The repository contains two pipelines:
 
-## Current Architecture & Training Setup
+- **`didactic_llm/`** — an end-to-end introduction to pretraining a Dense language model from scratch and fine-tuning it on instruction Q&A.
+- **Repository root** — a comparison of Dense and sparse Mixture-of-Experts (MoE) models trained on the same corpus with the same tokenizer and batch order.
 
-| Component / Parameter | Current Specification |
-| :--- | :--- |
-| **Architecture Type** | Dense Decoder-only Transformer  |
-| **Model Size** | `~21.1M` parameters (`~19.3M` in token embeddings & LM head, `~1.8M` in Transformer blocks) |
-| **Layers / Heads / Hidden Dim** | `4` layers, `4` heads (`d_head = 48`), `d_model = 192` |
-| **Context Window** | `256` tokens |
-| **Pre-training Dataset** | Custom Physics 1 corpus |
-| **Fine-tuning Dataset** | Instruction Q&A |
-| **Input Data Modality** | Text-only (natural language & ASCII mathematical formulas) |
-| **Tokenizer** | `tiktoken` GPT-2 BPE tokenizer (`vocab_size = 50,257`) |
-| **Precision & Training** | Pre-training: `FP32`, `AdamW`; SFT: `FP16` mixed precision, `AdamW` (`lr=3e-5`) |
+## `didactic_llm/` — Dense baseline
 
-## Work in Progress
+`llm.py` defines the original Dense Transformer. `data_loader.py` turns the Physics 1 corpus in `data/` into sequences for next-token prediction, and `training.py` implements the loss, evaluation, and training loop. `pretraining_single.py` runs pretraining, while `finetuning_improved.py` handles instruction fine-tuning.
 
-The current baseline relies on unstructured text and a dense transformer backbone. Ongoing and planned developments focus on adapting the architecture to handle structured scientific representations and scaling efficiency:
+## Repository root — Dense and MoE comparison
 
-- Extending the input pipeline and tokenization/encoding schemes beyond plain text to natively ingest structured physical data, including numerical data and graph representations
-- Replacing standard dense Feed-Forward Network (FFN) layers with **Mixture-of-Experts (MoE)** layers to increase model capacity and domain specialization. 
+`pretraining_comparison.py` trains two variants of the architecture defined in `moe.py`. The **Dense** variant uses one feed-forward network per Transformer block. The **MoE** variant uses four experts per block and routes each token to two of them. The expert widths are chosen so that the active feed-forward computation per token is comparable across the two variants.
+
+`performances_utils.py` evaluates the checkpoints, and `chatting.py` loads either variant for interactive generation from the terminal.
+
+| Parameter | Didactic Dense baseline | Current Dense and MoE comparison |
+|---|---|---|
+| Transformer | 4 layers, 4 attention heads, `d_model=192` | 8 layers, 5 attention heads, `d_model=320` |
+| Context window | 256 tokens | 256 tokens |
+| Tokenizer | GPT-2 BPE, 50,257 tokens | Custom BPE trained on the corpus, 8,192 tokens |
+| Token embeddings and output head | Separate weights, accounting for ~19.3M of ~21.1M parameters | Shared weights in both variants |
+| Pretraining data | Custom Physics 1 corpus | Physics 1, Physics 2, and mathematics, with ~15M training tokens |
+| Training setup | FP32 pretraining with AdamW, followed by FP16 instruction fine-tuning | 5 pretraining epochs with AdamW, learning rate `3e-4`, batch size 4, and BF16 on supported GPUs |
+
+## Preliminary results
+
+On the expanded corpus, the current **Dense** model's validation cross-entropy decreased from **4.378 after epoch 1** to **3.983 after epoch 2**. 
+
+The evaluation pipeline compares the two architectures using held-out cross-entropy, perplexity, and next-token accuracy. It also records training throughput and peak GPU memory.
+
+## Research direction
+
+The current models process natural language and mathematical formulas as text. Future work will explore explicit representations of numerical quantities, equations, and graphs, and investigate whether different kinds of physics content produce distinct expert-routing patterns.

@@ -48,7 +48,7 @@ class GPTModel(nn.Module):
         return logits
 
 #Ora una funzione che generi il testo
-def generate_text_simple(model, idx, max_new_tokens, context_size):
+def generate_text_simple(model, idx, max_new_tokens, context_size, temperature=0.9):
     #idx è il testo indicizzato (tokenizzato e embeddato), quindi ha dimensione [batch_size, emb_dim]
     for _ in range(max_new_tokens):
         #taglia l'idx se ha troppi token rispetto a quelli supportati dall'LLM
@@ -60,7 +60,7 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
             #idx_next=torch.argmax(logits, dim=-1, keepdim=True)
             #nel modo seguente invece usi la temperatura, in modo che la generazione sia ocmunque stocastica
             probs = torch.softmax(logits/temperature, dim=-1)
-            idx_next=torch.multimodal(probs, num_samples=1)
+            idx_next=torch.multinomial(probs, num_samples=1)
             #appendi l'indice alla seuqenza
             idx=torch.cat((idx, idx_next), dim=1) #(batch_size, n_tokens+1)
 

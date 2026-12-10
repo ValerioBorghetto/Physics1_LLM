@@ -63,3 +63,39 @@ def create_dataloader_custom(txt, batch_size, max_length, stride):
     return dataloader
 """    
 
+#New dataset loader to manage bigger amount of data: token cache stored as uint16 .npy.
+from pathlib import Path
+import numpy as np
+class LargeLLMDataset(Dataset):
+    def __init__(self, path, tokenizer, max_length=256, stride=256):
+        path = Path(path)
+        self.max_length, self.stride = max_length, stride
+        if max_length <= 0 or stride <= 0:
+            raise ValueError('max_length and stride must be positive')
+        if tokenizer.n_vocab > 65536:
+            raise ValueError('uint16 cache supports vocabularies up to 65536 tokens')
+        cache = path.with_suffix(path.suffix + f'.{tokenizer.name}.uint16.npy')
+        if not cache.exists() or cache.stat().st_mtime < path.stat().st_mtime:
+            print(f'Tokenizing {path} (one-time cache creation)', flush=True)
+            # Direct NumPy output avoids a Python list of 100M integers.
+            text = path.read_text(encoding='utf-8')
+            tokens = tokenizer.encode_to_numpy(text)
+            del text
+            tmp = cache.with_suffix('.tmp.npy')
+            np.save(tmp, tokens.astype(np.uint16, copy=False))
+            del tokens
+            tmp.replace(cache)
+        self.tokens = np.load(cache, mmap_mode='r')
+        self.n = max(0, (len(self.tokens)-max_length+stride-1)//stride)
+        print(f'{path.name}: {len(self.tokens):,} GPT-2 tokens; {self.n:,} windows', flush=True)
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        if i < 0 or i >= self.n:
+            raise IndexError(i)
+        j = i*self.stride
+        chunk = self.tokens[j:j+self.max_length+1].astype(np.int64)
+        return torch.from_numpy(chunk[:-1].copy()), torch.from_numpy(chunk[1:].copy())
+
